@@ -11,84 +11,151 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    runs-on: windows-2022
+  prepare-source:
+    runs-on: ubuntu-latest
     steps:
-      - name: Prepare workspace for trailing-dot repository name
+      - uses: actions/checkout@v4
+
+      - name: Validate source tree
+        run: |
+          test -f CMakeLists.txt
+          test -f Source/PluginProcessor.cpp
+          test -f Source/PluginEditor.cpp
+          test -f tests/OfflineTest.cpp
+          test -f tests/AudioQualityTest.cpp
+          test -f Installer/INSTALAR.bat
+
+      - name: Package complete source tree
+        run: tar -czf "$RUNNER_TEMP/mix-aura-source.tar.gz" --exclude=.git --exclude=.vscode --exclude=build -C "$GITHUB_WORKSPACE" .
+
+      - name: Upload source bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: mix-aura-source
+          path: ${{ runner.temp }}/mix-aura-source.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    needs: prepare-source
+    runs-on: windows-latest
+    steps:
+      - name: Download source bundle to safe temporary directory
+        uses: actions/download-artifact@v4
+        with:
+          name: mix-aura-source
+          path: ${{ runner.temp }}/mix-aura-src
+
+      - name: Extract and validate source bundle
         shell: pwsh
         working-directory: ${{ runner.temp }}
-        run: New-Item -ItemType Directory -Force -Path $env:GITHUB_WORKSPACE | Out-Null
-
-      - uses: actions/checkout@v4
-        with:
-          path: project
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "mix-aura-src/mix-aura-source.tar.gz"
+          $source = Join-Path $env:RUNNER_TEMP "mix-aura-src/source"
+          New-Item -ItemType Directory -Force -Path $source | Out-Null
+          tar -xzf $archive -C $source
+          foreach ($file in @(
+            "CMakeLists.txt",
+            "Source/PluginProcessor.cpp",
+            "Source/PluginEditor.cpp",
+            "tests/OfflineTest.cpp",
+            "tests/AudioQualityTest.cpp",
+            "Installer/INSTALAR.bat"
+          )) {
+            if (!(Test-Path -LiteralPath (Join-Path $source $file))) {
+              throw "Required source file is missing: $file"
+            }
+          }
 
       - name: Configure (Visual Studio 2022, x64)
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-        working-directory: project
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP "mix-aura-src/source"
+          cmake -S "$source" -B "$source/build" -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Release (VST3 + Standalone + tests)
-        run: cmake --build build --config Release --parallel
-        working-directory: project
-
-      - name: DSP tests (pitch correction)
-        run: ctest --test-dir build -C Release --output-on-failure
-        working-directory: project
-
-      - name: Validate VST3 with pluginval (loads plugin like a DAW, processes audio, checks parameters/state/editor)
         shell: pwsh
-        working-directory: project
+        working-directory: ${{ runner.temp }}
         run: |
-          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
-          Expand-Archive pluginval.zip -DestinationPath pluginval
-          .\pluginval\pluginval.exe --strictness-level 5 --validate-in-process --output-dir pluginval-logs --validate "build/AutoTune007_artefacts/Release/VST3/MIX AURA AUTO TUNE 007.vst3"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $build = Join-Path $env:RUNNER_TEMP "mix-aura-src/source/build"
+          cmake --build "$build" --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Assemble install package
+      - name: DSP and audio quality tests
         shell: pwsh
-        working-directory: project
+        working-directory: ${{ runner.temp }}
         run: |
-          $pkg = "MIX AURA AUTO TUNE 007"
-          $plugin = "build/AutoTune007_artefacts/Release/VST3/MIX AURA AUTO TUNE 007.vst3"
-          if (!(Test-Path -LiteralPath "$plugin/Contents/Resources/moduleinfo.json")) {
+          $build = Join-Path $env:RUNNER_TEMP "mix-aura-src/source/build"
+          ctest --test-dir "$build" -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate VST3 with pluginval
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "mix-aura-src/source"
+          $plugin = Join-Path $root "build/AutoTune007_artefacts/Release/VST3/MIX AURA AUTO TUNE 007.vst3"
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile (Join-Path $root "pluginval.zip")
+          Expand-Archive (Join-Path $root "pluginval.zip") -DestinationPath (Join-Path $root "pluginval")
+          & (Join-Path $root "pluginval/pluginval.exe") --strictness-level 5 --validate-in-process --output-dir (Join-Path $root "pluginval-logs") --validate "$plugin"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble and verify install package
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "mix-aura-src/source"
+          $plugin = Join-Path $root "build/AutoTune007_artefacts/Release/VST3/MIX AURA AUTO TUNE 007.vst3"
+          $standalone = Join-Path $root "build/AutoTune007_artefacts/Release/Standalone/MIX AURA AUTO TUNE 007.exe"
+          if (!(Test-Path -LiteralPath (Join-Path $plugin "Contents/Resources/moduleinfo.json"))) {
             throw "VST3 bundle metadata is missing: $plugin"
           }
-          $pluginBinary = Get-ChildItem -LiteralPath "$plugin/Contents" -Filter "*.vst3" -File -Recurse | Select-Object -First 1
-          if ($null -eq $pluginBinary) {
+          if (!(Get-ChildItem -LiteralPath (Join-Path $plugin "Contents") -Filter "*.vst3" -File -Recurse | Select-Object -First 1)) {
             throw "VST3 binary is missing from: $plugin"
           }
-          New-Item -ItemType Directory -Force "$pkg/VST3", "$pkg/Standalone" | Out-Null
-          Copy-Item -Recurse $plugin "$pkg/VST3/"
-          Copy-Item "build/AutoTune007_artefacts/Release/Standalone/MIX AURA AUTO TUNE 007.exe" "$pkg/Standalone/"
-          Copy-Item "Installer/INSTALAR.bat", "Installer/LEIA-ME.txt", "MANUAL.md" "$pkg/"
-          $zip = "MIX_AURA_AUTO_TUNE_WINDOWS.zip"
-          Compress-Archive -Path "$pkg" -DestinationPath $zip -Force
+          if (!(Test-Path -LiteralPath $standalone)) {
+            throw "Standalone executable is missing: $standalone"
+          }
 
-          $check = Join-Path $env:RUNNER_TEMP "package-check"
+          $pkg = Join-Path $root "MIX AURA AUTO TUNE 007"
+          New-Item -ItemType Directory -Force (Join-Path $pkg "VST3"), (Join-Path $pkg "Standalone") | Out-Null
+          Copy-Item -Recurse $plugin (Join-Path $pkg "VST3/")
+          Copy-Item $standalone (Join-Path $pkg "Standalone/")
+          Copy-Item (Join-Path $root "Installer/INSTALAR.bat"), (Join-Path $root "Installer/LEIA-ME.txt"), (Join-Path $root "MANUAL.md") $pkg
+
+          $zip = Join-Path $root "MIX_AURA_AUTO_TUNE_WINDOWS.zip"
+          Compress-Archive -Path $pkg -DestinationPath $zip -Force
+          $check = Join-Path $env:RUNNER_TEMP "mix-aura-src/package-check"
           Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
-          $packagedPlugin = Join-Path $check "$pkg/VST3/MIX AURA AUTO TUNE 007.vst3"
-          if (!(Test-Path -LiteralPath "$packagedPlugin/Contents/Resources/moduleinfo.json")) {
-            throw "Packaged VST3 metadata is missing from $zip"
+          $packagedPlugin = Join-Path $check "MIX AURA AUTO TUNE 007/VST3/MIX AURA AUTO TUNE 007.vst3"
+          if (!(Test-Path -LiteralPath (Join-Path $packagedPlugin "Contents/Resources/moduleinfo.json"))) {
+            throw "Packaged VST3 metadata is missing from the final ZIP"
           }
-          if (!(Get-ChildItem -LiteralPath "$packagedPlugin/Contents" -Filter "*.vst3" -File -Recurse | Select-Object -First 1)) {
-            throw "Packaged VST3 binary is missing from $zip"
+          if (!(Get-ChildItem -LiteralPath (Join-Path $packagedPlugin "Contents") -Filter "*.vst3" -File -Recurse | Select-Object -First 1)) {
+            throw "Packaged VST3 binary is missing from the final ZIP"
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $check "MIX AURA AUTO TUNE 007/INSTALAR.bat"))) {
+            throw "Installer script is missing from the final ZIP"
           }
 
-      - name: Upload package
+      - name: Upload final Windows installer package
         uses: actions/upload-artifact@v4
         with:
           name: MIX_AURA_AUTO_TUNE_WINDOWS
-          path: project/MIX_AURA_AUTO_TUNE_WINDOWS.zip
+          path: ${{ runner.temp }}/mix-aura-src/source/MIX_AURA_AUTO_TUNE_WINDOWS.zip
+          if-no-files-found: error
 
       - name: Upload pluginval logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pluginval-logs
-          path: project/pluginval-logs
+          path: ${{ runner.temp }}/mix-aura-src/source/pluginval-logs
+          if-no-files-found: warn
 
       - name: Publish GitHub Release (on tags v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: project/MIX_AURA_AUTO_TUNE_WINDOWS.zip
+          files: ${{ runner.temp }}/mix-aura-src/source/MIX_AURA_AUTO_TUNE_WINDOWS.zip

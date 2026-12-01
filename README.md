@@ -29,7 +29,7 @@ Output: `build/AutoTune007_artefacts/Release/VST3/MIX AURA AUTO TUNE 007.vst3` a
 Copy the `.vst3` to `C:\Program Files\Common Files\VST3\`, then Options → Manage plugins → Find plugins. Insert on the vocal track's mixer slot.
 
 ## GitHub Actions
-`.github/workflows/build-windows.yml` builds and tests the Windows x64 plugin, validates the VST3 with pluginval, and uploads `MIX_AURA_AUTO_TUNE_WINDOWS.zip` as an Actions artifact. Pushing a `v*` tag also publishes the ZIP on a GitHub Release.
+`.github/workflows/build-windows.yml` first validates and uploads a source bundle from Ubuntu, then downloads it to a safe temporary directory on Windows to build and test the x64 plugin. CI validates the VST3 with pluginval and verifies the contents of `MIX_AURA_AUTO_TUNE_WINDOWS.zip` before uploading it as an Actions artifact. Pushing a `v*` tag also publishes the ZIP on a GitHub Release.
 
 ## Updating
 Edit sources, bump `VERSION` in CMakeLists.txt, rebuild, run tests, replace the `.vst3` (FL Studio closed).
