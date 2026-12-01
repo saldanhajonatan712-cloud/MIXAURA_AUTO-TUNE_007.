@@ -15,18 +15,24 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: project
 
       - name: Configure (Visual Studio 2022, x64)
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        working-directory: project
 
       - name: Build Release (VST3 + Standalone + tests)
         run: cmake --build build --config Release --parallel
+        working-directory: project
 
       - name: DSP tests (pitch correction)
         run: ctest --test-dir build -C Release --output-on-failure
+        working-directory: project
 
       - name: Validate VST3 with pluginval (loads plugin like a DAW, processes audio, checks parameters/state/editor)
         shell: pwsh
+        working-directory: project
         run: |
           Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval
@@ -35,6 +41,7 @@ jobs:
 
       - name: Assemble install package
         shell: pwsh
+        working-directory: project
         run: |
           $pkg = "MIX AURA AUTO TUNE 007"
           $plugin = "build/AutoTune007_artefacts/Release/VST3/MIX AURA AUTO TUNE 007.vst3"
@@ -66,17 +73,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MIX_AURA_AUTO_TUNE_WINDOWS
-          path: MIX_AURA_AUTO_TUNE_WINDOWS.zip
+          path: project/MIX_AURA_AUTO_TUNE_WINDOWS.zip
 
       - name: Upload pluginval logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pluginval-logs
-          path: pluginval-logs
+          path: project/pluginval-logs
 
       - name: Publish GitHub Release (on tags v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: MIX_AURA_AUTO_TUNE_WINDOWS.zip
+          files: project/MIX_AURA_AUTO_TUNE_WINDOWS.zip
