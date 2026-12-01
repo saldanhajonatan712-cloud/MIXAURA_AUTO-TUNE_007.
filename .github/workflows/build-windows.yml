@@ -66,12 +66,12 @@ jobs:
             }
           }
 
-      - name: Configure (Visual Studio 2022, x64)
+      - name: Configure (Visual Studio 2026, x64)
         shell: pwsh
         working-directory: ${{ runner.temp }}
         run: |
           $source = Join-Path $env:RUNNER_TEMP "mix-aura-src/source"
-          cmake -S "$source" -B "$source/build" -G "Visual Studio 17 2022" -A x64
+          cmake -S "$source" -B "$source/build" -G "Visual Studio 18 2026" -A x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Release (VST3 + Standalone + tests)
