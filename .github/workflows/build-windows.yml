@@ -14,6 +14,11 @@ jobs:
   build-windows:
     runs-on: windows-2022
     steps:
+      - name: Prepare workspace for trailing-dot repository name
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: New-Item -ItemType Directory -Force -Path $env:GITHUB_WORKSPACE | Out-Null
+
       - uses: actions/checkout@v4
         with:
           path: project
